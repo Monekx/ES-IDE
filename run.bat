@@ -57,6 +57,7 @@ if exist "%PY_ZIP%" del /f /q "%PY_ZIP%" >nul 2>&1
 echo [INFO] Enabling site-packages...
 for %%F in ("%PY_DIR%\python*._pth") do (
     echo.>> "%%~fF"
+    echo ..>> "%%~fF"
     echo Lib\site-packages>> "%%~fF"
     echo import site>> "%%~fF"
 )
