@@ -10,7 +10,6 @@
 import hashlib
 import io
 import json
-import os
 import pickle
 import pickletools
 import re
@@ -21,17 +20,14 @@ import threading
 import zlib
 from pathlib import Path
 
+import ide_state
 from PIL import Image
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 AUDIO_EXTS = {".ogg", ".mp3", ".wav", ".opus", ".flac"}
 VIDEO_EXTS = {".webm", ".mp4", ".mkv", ".ogv", ".mov", ".avi", ".m4v"}
 
-if os.name == "nt":
-    _CACHE_HOME = Path(os.environ.get("LOCALAPPDATA") or Path.home())
-else:
-    _CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-CACHE_DIR = _CACHE_HOME / "bl-mod-ide"
+CACHE_DIR = ide_state.cache_dir()
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Геометрия спрайтов в базовой игре.

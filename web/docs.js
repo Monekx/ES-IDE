@@ -49,10 +49,7 @@ function initDocs() {
   });
 
   $('#btnCommand').addEventListener('click', () => openPalette());
-  $('#btnHelp').addEventListener('click', () => openDocsForContext());
   $('#btnContextHelp').addEventListener('click', () => openDocsForContext());
-  $('#statusHelp').addEventListener('click', () => openDocsForContext());
-  $('#stageHelp').addEventListener('click', () => openDocsForContext());
 
   $('#docsBack').addEventListener('click', closeDocs);
   $('#docsClose').addEventListener('click', closeDocs);
@@ -88,15 +85,17 @@ function initDocs() {
   });
   document.addEventListener('keydown', onDocsGlobalKey);
 
-  window.addEventListener('popstate', () => {
-    const m = location.hash.match(/^#docs(?:\/([A-Za-z0-9_-]+))?$/);
-    if (m) openDocs(m[1] || '__home', { fromHistory: true });
+  window.addEventListener('popstate', (e) => {
+    const st = e.state;
+    if (st && st.docs) openDocs(st.docs, { fromHistory: true });
     else if (!$('#docsMode').classList.contains('hidden')) closeDocs(true);
   });
 
   renderTopCrumb();
-  const hash = location.hash.match(/^#docs(?:\/([A-Za-z0-9_-]+))?$/);
-  if (hash) openDocs(hash[1] || '__home', { fromHistory: true });
+  // Не восстанавливаем доки после перезагрузки: чистим старый #docs-хэш.
+  if (location.hash.startsWith('#docs')) {
+    history.replaceState({}, '', location.pathname + location.search);
+  }
   preloadDocsIndex();
 }
 
@@ -120,17 +119,11 @@ function onRail(kind) {
   if (kind === 'docs') return openDocs('__home');
   setRailActive(kind);
   if (kind === 'search') return openSearchModal();
-  if (kind === 'lint') {
-    setRightTab('lint');
-    runLint().catch((e) => toast(e.message, 'err'));
-    return;
-  }
   if (kind === 'assets') {
     setRightTab('assets');
     setAssetKind('images');
     return;
   }
-  if (kind === 'settings') return openSettingsModal();
 }
 
 /* ---------------------------------------------------------------- index */
@@ -186,7 +179,7 @@ async function openDocs(name = '__home', opts = {}) {
     return;
   }
   if (!wasOpen && !opts.fromHistory) {
-    history.pushState({ docs: name }, '', name === '__home' ? '#docs' : '#docs/' + name);
+    history.pushState({ docs: name }, '');
     opts = { ...opts, historySet: true };
   }
   if (!name || name === '__home' || name === 'home') {
@@ -207,11 +200,9 @@ async function openDocsArticle(name, opts = {}) {
     renderDocsArticle(data);
     syncDocsTreeActive();
     if (!opts.fromHistory) {
-      if (opts.historySet) {
-        history.replaceState({ docs: name }, '', '#docs/' + name);
-      } else {
-        history.pushState({ docs: name }, '', '#docs/' + name);
-      }
+      // Держим в истории одну запись на весь сеанс доков, чтобы
+      // закрытие и refresh не возвращали обратно в документацию.
+      history.replaceState({ docs: name }, '');
     }
     if (opts.anchor) {
       setTimeout(() => scrollToAnchor(opts.anchor), 60);
@@ -232,7 +223,8 @@ function closeDocs(skipHistory) {
   document.body.classList.remove('docs-open');
   setRailActive(DOCS.prevRail || 'project');
   hideDocsSearchResults();
-  if (!skipHistory && location.hash.startsWith('#docs')) {
+  if (!skipHistory) {
+    // Убираем и хэш, и состояние: Forward/refresh не должны возвращать в доки.
     history.replaceState({}, '', location.pathname + location.search);
   }
   const ta = $('#editor');
@@ -245,8 +237,8 @@ function renderDocsError(message) {
       <div class="docs-empty-mark">!</div>
       <h2>Не удалось открыть документацию</h2>
       <p>${esc(message)}</p>
-      <p class="muted">Проверь путь в настройках: папка репозитория <code>es-doc-assets</code>
-        должна содержать <code>docs/tree.yaml</code>.</p>
+      <p class="muted">Рядом с IDE должна лежать папка <code>es-doc-assets</code>
+        с <code>docs/tree.yaml</code>. Другой путь можно указать в настройках.</p>
       <button class="btn" onclick="openSettingsModal()">Открыть настройки</button>
     </div>`;
 }
@@ -368,7 +360,7 @@ function renderDocsSource() {
 function renderDocsHome() {
   const idx = DOCS.index || { tree: [], articles: [], counts: { articles: 0 } };
   if (!idx.ok) {
-    renderDocsError('Папка с документацией не найдена. Укажи путь к репозиторию es-doc-assets в настройках.');
+    renderDocsError('Документация не найдена. Положи папку es-doc-assets рядом с IDE или укажи путь в настройках.');
     const toc = $('#docsToc');
     if (toc) toc.innerHTML = '';
     return;
@@ -399,18 +391,18 @@ function renderDocsHome() {
   $('#docsArticle').innerHTML = `
     <section class="docs-hero">
       <div class="docs-hero-glow"></div>
-      <div class="docs-hero-kicker">база знаний по моддингу</div>
-      <h1>Всё, что нужно,<br><span>чтобы мод заработал</span></h1>
-      <p>Статьи, разборы и готовый код для Ren'Py 7.4 и «Бесконечного Лета».
-         Документация читается локально — интернет не нужен.</p>
+      <div class="docs-hero-kicker">справочник по моддингу</div>
+      <h1>Документация<br><span>по Ren'Py и модам</span></h1>
+      <p>Статьи и готовый код для Ren'Py 7.4 и «Бесконечного Лета».
+         Всё читается локально, без интернета.</p>
       <div class="docs-hero-stats">
         <div><b>${idx.counts.articles}</b><span>статей</span></div>
         <div><b>${Math.max(1, Math.round(idx.counts.words / 170))}</b><span>минут чтения</span></div>
         <div><b>${groups.length}</b><span>разделов</span></div>
       </div>
       <div class="docs-hero-actions">
-        <button class="btn accent" data-doc="first_steps">Начать с нуля</button>
-        <button class="btn" data-doc="code_snippets">Забрать сниппеты</button>
+        <button class="btn accent" data-doc="first_steps">С чего начать</button>
+        <button class="btn" data-doc="code_snippets">Примеры кода</button>
         <button class="btn ghost" id="docsHeroSearch">⌕ Поиск по базе</button>
       </div>
     </section>
@@ -1238,6 +1230,13 @@ function onDocsGlobalKey(e) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     togglePalette();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey
+      && (e.key.toLowerCase() === 'p'
+          || (e.shiftKey && e.code === 'KeyP'))) {
+    e.preventDefault();
+    openPalette();
     return;
   }
   if (e.key === 'Escape') {

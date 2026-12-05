@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Проекты модов: поиск, создание, файлы, история, установка."""
+import hashlib
 import json
 import os
 import re
@@ -8,10 +9,12 @@ import time
 from pathlib import Path
 
 import ide_paths
+import ide_state
 from ide_assets import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, safe_join
 
 IDE_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = IDE_DIR / "config.json"
+LEGACY_CONFIG_PATH = IDE_DIR / "config.json"
+CONFIG_PATH = ide_state.config_path()
 
 TEXT_EXTS = {".rpy", ".txt", ".md", ".json", ".sh", ".py", ".yml", ".yaml",
              ".css", ".js", ".html", ".ini", ".cfg"}
@@ -142,13 +145,28 @@ def default_config():
     }
 
 
+def _read_config(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
 def load_config():
     cfg = default_config()
-    if CONFIG_PATH.is_file():
+    data = _read_config(CONFIG_PATH) if CONFIG_PATH.is_file() else None
+    migrate = False
+    if data is None and LEGACY_CONFIG_PATH.is_file():
+        data = _read_config(LEGACY_CONFIG_PATH)
+        migrate = data is not None
+    if data is not None:
+        cfg.update({k: v for k, v in data.items() if k in CONFIG_KEYS})
+    if migrate:
         try:
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            cfg.update({k: v for k, v in data.items() if k in CONFIG_KEYS})
-        except Exception:
+            save_config(cfg)
+            LEGACY_CONFIG_PATH.unlink()
+        except OSError:
             pass
     return cfg
 
@@ -156,6 +174,7 @@ def load_config():
 def save_config(cfg):
     defaults = default_config()
     clean = {k: cfg.get(k, defaults.get(k, "")) for k in CONFIG_KEYS}
+    ide_state.ensure_dir(CONFIG_PATH.parent)
     CONFIG_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
     return clean
 
@@ -305,8 +324,30 @@ class Project:
         return {"path": rel}
 
     # ---------- история ----------
+    def history_root(self):
+        key = hashlib.sha1(str(self.path).encode("utf-8")).hexdigest()[:16]
+        return ide_state.data_dir() / "history" / key
+
     def history_dir(self, rel):
-        return self.path / ".ide" / "history" / rel
+        rel_path = Path(str(rel))
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise ValueError("некорректный путь истории")
+        target = self.history_root() / rel_path
+        legacy = self.path / ".ide" / "history" / rel_path
+        if not target.exists() and legacy.is_dir():
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(legacy), str(target))
+                d = legacy.parent
+                while d != self.path and self.path in d.parents:
+                    try:
+                        d.rmdir()
+                    except OSError:
+                        break
+                    d = d.parent
+            except OSError:
+                pass
+        return target
 
     def snapshot(self, rel, content):
         d = self.history_dir(rel)

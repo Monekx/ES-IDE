@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """Документация по моддингу «Бесконечного Лета» для IDE.
 
-Источник — репозиторий es-doc-assets (по умолчанию ~/Projects/es-doc-assets).
-Статьи лежат в docs/*.md, иерархия — в docs/tree.yaml. Мы не копируем
-репозиторий: читаем файлы на месте и отдаём браузеру уже разобранное дерево,
-текст статьи и результаты поиска.
+Основной источник — встроенная копия рядом с IDE: ``es-doc-assets/``
+(папки ``docs/`` и ``materials/``). Если её нет, ищем внешний репозиторий
+``es-doc-assets``. Статьи лежат в ``docs/*.md``, иерархия — в
+``docs/tree.yaml``; браузеру отдаём уже разобранное дерево, текст статьи
+и результаты поиска.
 """
 import os
 import re
@@ -17,7 +18,7 @@ except Exception:  # pragma: no cover - зависит от окружения
     yaml = None
 
 IDE_DIR = Path(__file__).resolve().parent
-DEFAULT_NAMES = ("es-doc-assets", "es-doc", "docs")
+BUNDLED_DIR = IDE_DIR / "es-doc-assets"
 
 STATUS_BANNERS = {
     "stub": ("Заготовка", "Статья ещё не написана — здесь только план."),
@@ -45,8 +46,24 @@ def _p(value):
         return None
 
 
+def _looks_like_root(path):
+    """Есть ли в папке docs/tree.yaml (или это сама папка docs)."""
+    if not path:
+        return False
+    try:
+        if (path / "docs" / "tree.yaml").is_file() or (
+                (path / "tree.yaml").is_file() and (path / "docs").is_dir()):
+            return True
+        return path.name == "docs" and path.is_dir()
+    except OSError:
+        return False
+
+
 def discover_root(cfg=None):
-    """Ищет папку es-doc-assets с подпапкой docs."""
+    """Сначала встроенная копия рядом с IDE, затем внешние пути."""
+    if _looks_like_root(BUNDLED_DIR):
+        return BUNDLED_DIR.resolve()
+
     candidates = []
     env = (os.environ.get("BL_DOCS_DIR") or "").strip().strip('"').strip("'")
     if env:
@@ -62,13 +79,11 @@ def discover_root(cfg=None):
         IDE_DIR / "docs",
     ])
     for c in candidates:
-        if not c:
+        if not _looks_like_root(c):
             continue
-        if (c / "docs" / "tree.yaml").is_file() or (
-                (c / "tree.yaml").is_file() and (c / "docs").is_dir()):
-            return c.resolve()
-        if c.name == "docs" and c.is_dir():
+        if c.name == "docs" and not (c / "docs").is_dir():
             return c.parent.resolve()
+        return c.resolve()
     return None
 
 

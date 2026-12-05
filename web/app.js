@@ -78,6 +78,7 @@ const state = {
   bgTimeFilter: 'all',
   collapsedSources: new Set(),
   previewCursor: true,
+  menuPicks: {},
   lint: null,
   sceneSig: '',
   stageVideoSrc: '',
@@ -205,15 +206,13 @@ async function loadAssets() {
 async function loadProject(name) {
   if (!name) return;
   const info = await api('/api/project?name=' + enc(name));
-  state.project = info;
-  state.aliasMap = info.meta.aliases || {};
-  state.pathToAlias = {};
-  for (const [k, v] of Object.entries(state.aliasMap)) state.pathToAlias[v] = k;
-  state.characters = info.meta.characters || [];
+  applyProjectData(info, true);
   state.openFiles = [];
   state.activePath = null;
   state.lint = null;
   state.collapsedDirs = new Set();
+  state.menuPicks = {};
+  state.sceneSig = '';
   localStorage.setItem('blide.project', name);
   renderProjectCard();
   renderTree();
@@ -226,6 +225,62 @@ async function loadProject(name) {
   $('#tabs').innerHTML = '<div class="tab-empty">нет открытых файлов</div>';
   const first = pickDefaultFile(info);
   if (first) await openFile(first);
+  startProjectWatch();
+}
+
+/* ---------------------------------------------------------------- авто-обновление проекта */
+
+let projectWatchTimer = null;
+
+function treeSignature(info) {
+  try {
+    return JSON.stringify(info?.tree || []) + '|' + JSON.stringify(info?.meta || {});
+  } catch {
+    return '';
+  }
+}
+
+function applyProjectData(info, initial) {
+  state.project = info;
+  state.treeSig = treeSignature(info);
+  state.aliasMap = info.meta?.aliases || {};
+  state.pathToAlias = {};
+  for (const [k, v] of Object.entries(state.aliasMap)) state.pathToAlias[v] = k;
+  state.characters = info.meta?.characters || [];
+  if (!initial) {
+    renderProjectCard();
+    renderTree();
+    renderMeta();
+    updateStatus();
+    if (state.rightTab === 'assets') renderAssets();
+    window.EditorAssist?.onEditorRefresh();
+  }
+}
+
+async function pollProject() {
+  if (!state.project || document.hidden) return;
+  const name = state.project.name;
+  try {
+    const info = await api('/api/project?name=' + enc(name));
+    if (!state.project || state.project.name !== name) return;
+    if (treeSignature(info) === state.treeSig) return;
+    applyProjectData(info, false);
+    toast('Проект обновлён: найдены изменения в файлах', 'ok');
+  } catch {
+    /* тихо: сервер мог перезапускаться */
+  }
+}
+
+function startProjectWatch() {
+  if (projectWatchTimer) clearInterval(projectWatchTimer);
+  projectWatchTimer = setInterval(pollProject, 3500);
+  if (!window.__blProjectFocusWatch) {
+    window.__blProjectFocusWatch = true;
+    window.addEventListener('focus', () => pollProject());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollProject();
+    });
+  }
 }
 
 function renderProjectCard() {
@@ -504,8 +559,77 @@ const refreshProjectMetaSoon = debounce(async () => {
 
 const TOKEN_RE = /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#[^\n]*)|(\$[^\n]*)|(\b\d+(?:\.\d+)?\b)|(\b(?:label|scene|show|hide|play|stop|queue|menu|jump|call|return|if|elif|else|while|for|init|python|define|default|image|transform|style|screen|with|at|centered|nvl|voice|pause|window|extend|behind|onlayer|as|zorder|fadein|fadeout|dissolve|expression|pass)\b)|(\b(?:music_list|sfx_\w+|ambience_\w+|Character|renpy)\b)/g;
 
-function highlightRpy(code) {
-  let s = esc(code);
+function ignoredMask(value) {
+  const mask = new Uint8Array(value.length);
+  let quote = null, esc = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (esc) { mask[i] = 1; esc = false; continue; }
+    if (quote) {
+      mask[i] = 1;
+      if (c === '\\') esc = true;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; mask[i] = 1; continue; }
+    if (c === '#') {
+      while (i < value.length && value[i] !== '\n') { mask[i] = 1; i++; }
+    }
+  }
+  return mask;
+}
+
+function bracketMarks(value, pos) {
+  const opens = '([{', closes = ')]}';
+  const pair = { '(': ')', '[': ']', '{': '}' };
+  const rev = { ')': '(', ']': '[', '}': '{' };
+  const mask = ignoredMask(value);
+  const marks = new Set();
+  for (const idx of [pos - 1, pos]) {
+    if (idx < 0 || idx >= value.length || mask[idx]) continue;
+    const ch = value[idx];
+    const open = opens.includes(ch);
+    if (!open && !closes.includes(ch)) continue;
+    let other = -1;
+    if (open) {
+      let depth = 0;
+      for (let i = idx; i < value.length; i++) {
+        if (mask[i]) continue;
+        if (value[i] === ch) depth++;
+        else if (value[i] === pair[ch] && --depth === 0) { other = i; break; }
+      }
+    } else {
+      let depth = 0;
+      for (let i = idx; i >= 0; i--) {
+        if (mask[i]) continue;
+        if (value[i] === ch) depth++;
+        else if (value[i] === rev[ch] && --depth === 0) { other = i; break; }
+      }
+    }
+    marks.add(idx);
+    if (other >= 0) { marks.add(other); return { marks, bad: false }; }
+    return { marks, bad: true };
+  }
+  return { marks, bad: false };
+}
+
+function bracketKey(state) {
+  return [...state.marks].sort((a, b) => a - b).join(',') + '|' + (state.bad ? '1' : '0');
+}
+
+let lastBracketKey = '\u0000';
+
+function highlightRpy(code, marks, bad) {
+  let raw = code;
+  if (marks && marks.size) {
+    for (const i of [...marks].sort((a, b) => b - a)) {
+      if (i < 0 || i >= raw.length) continue;
+      const open = bad ? '\uE002' : '\uE000';
+      const close = bad ? '\uE003' : '\uE001';
+      raw = raw.slice(0, i) + open + raw[i] + close + raw.slice(i + 1);
+    }
+  }
+  let s = esc(raw);
   s = s.replace(TOKEN_RE, (m, str, com, py, num, kw, fn) => {
     if (str) return `<span class="s">${m}</span>`;
     if (com) return `<span class="c">${m}</span>`;
@@ -517,6 +641,8 @@ function highlightRpy(code) {
   });
   s = s.replace(/(<span class="k">label<\/span>[ \t]+)([A-Za-z_]\w*)/g, '$1<span class="lab">$2</span>');
   s = s.replace(/(<span class="k">(?:jump|call)<\/span>[ \t]+)([A-Za-z_]\w*)/g, '$1<span class="lab">$2</span>');
+  s = s.replace(/\uE000/g, '<span class="mb">').replace(/\uE001/g, '</span>');
+  s = s.replace(/\uE002/g, '<span class="mb bad">').replace(/\uE003/g, '</span>');
   return s + '\n';
 }
 
@@ -525,7 +651,9 @@ function refreshEditor() {
   const f = activeFile();
   if (!f) return;
   if (ta.value !== f.content) ta.value = f.content;
-  $('#highlight code').innerHTML = highlightRpy(ta.value);
+  const bs = bracketMarks(ta.value, ta.selectionStart);
+  lastBracketKey = bracketKey(bs);
+  $('#highlight code').innerHTML = highlightRpy(ta.value, bs.marks, bs.bad);
   buildGutter(ta.value);
   syncScroll();
   updateActiveLine();
@@ -575,6 +703,20 @@ function updateActiveLine() {
   if (cur) cur.classList.add('active');
   gt.dataset.active = '1';
   updateStatus();
+  refreshBracketHighlight();
+}
+
+function refreshBracketHighlight() {
+  const ta = $('#editor');
+  if (!activeFile()) return;
+  const bs = bracketMarks(ta.value, ta.selectionStart);
+  const key = bracketKey(bs);
+  if (key === lastBracketKey) return;
+  lastBracketKey = key;
+  const hl = $('#highlight');
+  hl.querySelector('code').innerHTML = highlightRpy(ta.value, bs.marks, bs.bad);
+  hl.scrollTop = ta.scrollTop;
+  hl.scrollLeft = ta.scrollLeft;
 }
 
 function renderTopCrumb() {
@@ -765,6 +907,37 @@ function cleanText(t) {
     .trim();
 }
 
+// Одежда и аксессуары в спрайтах ES: одежда заменяется при новом show,
+// аксессуары (очки, панама и т.п.) живут отдельно от эмоции.
+const SPRITE_OUTFITS = new Set(['pioneer', 'pioneer2', 'dress', 'sport', 'swim', 'coat']);
+const SPRITE_DISTANCE = new Set(['close', 'far']);
+const SPRITE_EXTRAS = new Set(['panama', 'glasses', 'bukal', 'fingal', 'stethoscope', 'expression']);
+
+function mergeShowAttrs(prevAttrs, incoming) {
+  // Ren'Py при повторном show держит старые атрибуты «необязательными»:
+  // они сохраняются, если подходят к новому образу. Явно указанные
+  // эмоция/одежда/дистанция заменяют прежние, а `-attr` удаляет.
+  let attrs = (prevAttrs || []).slice();
+  const remove = incoming.filter((a) => a.startsWith('-')).map((a) => a.slice(1));
+  const add = incoming.filter((a) => !a.startsWith('-'));
+  attrs = attrs.filter((a) => !remove.includes(a));
+  for (const a of add) {
+    if (SPRITE_OUTFITS.has(a)) {
+      attrs = attrs.filter((x) => !SPRITE_OUTFITS.has(x));
+    } else if (SPRITE_DISTANCE.has(a)) {
+      attrs = attrs.filter((x) => !SPRITE_DISTANCE.has(x));
+    } else if (!SPRITE_EXTRAS.has(a)) {
+      attrs = attrs.filter((x) => SPRITE_OUTFITS.has(x) || SPRITE_DISTANCE.has(x) || SPRITE_EXTRAS.has(x));
+    }
+  }
+  for (const a of add) if (!attrs.includes(a)) attrs.push(a);
+  const faces = attrs.filter((a) => !SPRITE_OUTFITS.has(a) && !SPRITE_DISTANCE.has(a) && !SPRITE_EXTRAS.has(a));
+  const extras = attrs.filter((a) => SPRITE_EXTRAS.has(a));
+  const outfits = attrs.filter((a) => SPRITE_OUTFITS.has(a));
+  const distance = attrs.filter((a) => SPRITE_DISTANCE.has(a));
+  return [...faces, ...extras, ...outfits, ...distance];
+}
+
 function parseScene(text, uptoLine) {
   const lines = text.split('\n');
   const max = Math.min(uptoLine, lines.length);
@@ -794,6 +967,9 @@ function parseScene(text, uptoLine) {
 
     const nm = line.match(/new_chapter\(\s*\d+\s*,\s*u?["']([^"']*)["']/);
     if (nm) { out.chapter = nm[1]; out.statements.push({ line: i + 1, type: 'chapter', text: nm[1] }); }
+
+    // Новый лейбл — прежнее меню уже не часть текущей сцены.
+    if (/^\s*label\s+[A-Za-z_]\w*/.test(line)) out.menu = null;
 
     const cut = line.match(/movie_cutscene\(\s*["']([^"']+)["']/);
     if (cut) {
@@ -857,7 +1033,14 @@ function parseScene(text, uptoLine) {
         out.statements.push({ line: i + 1, type: 'video', text: rest });
         continue;
       }
-      sprites.set(tag, { name: rest, at: at || 'center', line: i + 1 });
+      const prev = sprites.get(tag);
+      const attrs = mergeShowAttrs(prev ? prev.attrs : [], rest.split(/\s+/).slice(1));
+      sprites.set(tag, {
+        name: [tag, ...attrs].join(' '),
+        attrs,
+        at: at || (prev ? prev.at : 'center'),
+        line: i + 1,
+      });
       out.statements.push({ line: i + 1, type: 'show', text: rest });
       continue;
     }
@@ -913,18 +1096,32 @@ function parseScene(text, uptoLine) {
     if (/^\s*menu\s*:/.test(line)) {
       const items = [];
       let j = i + 1;
+      let menuEnd = lines.length;
+      let itemIndent = null;
       while (j < lines.length) {
         const raw2 = lines[j];
         const l2 = stripComment(raw2);
         if (l2.trim()) {
           const ind2 = (raw2.match(/^\s*/) || [''])[0].length;
-          if (ind2 <= indent) break;
+          if (ind2 <= indent) { menuEnd = j; break; }
           const om = l2.match(/^\s*["'](.*)["']\s*:/);
-          if (om) items.push({ text: om[1], line: j + 1 });
+          if (om) {
+            if (itemIndent === null) itemIndent = ind2;
+            // Вложенные меню не должны попадать в список вариантов этого меню.
+            if (ind2 === itemIndent) items.push({ text: om[1], line: j + 1, index: j });
+          }
         }
         j++;
       }
-      out.menu = { items, line: i + 1 };
+      // Границы веток: от строки варианта до следующего варианта/конца меню.
+      items.forEach((it, k) => {
+        const nextIdx = k + 1 < items.length ? items[k + 1].index : menuEnd;
+        let bs = it.index + 1;
+        while (bs < nextIdx && !stripComment(lines[bs]).trim()) bs++;
+        it.bodyStart = bs < nextIdx ? bs + 1 : 0;
+        it.bodyEnd = nextIdx;
+      });
+      out.menu = { items, line: i + 1, end: menuEnd };
       out.statements.push({ line: i + 1, type: 'menu', text: items.map((x) => x.text).join(' / ') });
       i = j - 1;
       continue;
@@ -1019,9 +1216,10 @@ function renderScene() {
     v: sc.video, vl: sc.videoLoop,
   });
   $('#sceneLineInfo').textContent = `${f.path.split('/').pop()}:${line}`;
-  if (sig === state.sceneSig) return;
-  state.sceneSig = sig;
+  const structural = sig !== state.sceneSig;
+  if (structural) state.sceneSig = sig;
 
+  if (structural) {
   // фон
   const bgEl = $('#stageBg');
   const url = resolveBgURL(sc.bg);
@@ -1098,18 +1296,6 @@ function renderScene() {
     dlg.classList.add('hidden');
   }
 
-  // меню
-  const menuEl = $('#stageMenu');
-  if (sc.menu && sc.menu.items.length) {
-    menuEl.classList.remove('hidden');
-    menuEl.innerHTML = sc.menu.items.map((x) => `<button title="стр. ${x.line}">${esc(cleanText(x.text))}</button>`).join('');
-    menuEl.querySelectorAll('button').forEach((b, i) => b.addEventListener('click', () => {
-      gotoLine(sc.menu.items[i].line);
-    }));
-  } else {
-    menuEl.classList.add('hidden');
-  }
-
   $('#stageChapter').textContent = sc.chapter || '';
   $('#stageChapter').style.display = sc.chapter ? 'block' : 'none';
 
@@ -1132,6 +1318,9 @@ function renderScene() {
   $$('#stageLayers button').forEach((b) => b.addEventListener('click', () => {
     insertSnippet(`hide ${b.dataset.tag} with dissolve`);
   }));
+  }
+
+  renderStageMenu(sc, f, line);
 
   // текст сцены
   const [start, end] = labelRange(ta.value, line);
@@ -1150,6 +1339,84 @@ function renderScene() {
     `<div class="scene-line ${x.no === line ? 'active' : ''} ${x.cmd ? 'cmd' : 'dialogue'}" data-line="${x.no}">${esc(x.text)}</div>`
   ).join('') || '<span class="muted" style="font-size:10.5px">пусто</span>';
   $$('#sceneText .scene-line').forEach((el) => el.addEventListener('click', () => gotoLine(+el.dataset.line)));
+}
+
+function menuKey(f, menu) {
+  return `${f.path}:${menu.line}`;
+}
+
+function storeMenuPick(key, menu, index) {
+  state.menuPicks[key] = { index, text: menu.items[index].text };
+}
+
+function renderStageMenu(sc, f, line) {
+  const menuEl = $('#stageMenu');
+  const menu = sc.menu;
+  if (!menu || !menu.items.length) {
+    menuEl.classList.add('hidden');
+    menuEl.classList.remove('choice-mode');
+    menuEl.innerHTML = '';
+    return;
+  }
+
+  const key = menuKey(f, menu);
+  const stored = state.menuPicks[key];
+  let picked = -1;
+  if (stored && menu.items[stored.index] && menu.items[stored.index].text === stored.text) {
+    picked = stored.index;
+  }
+
+  // Курсор внутри ветки варианта — считаем, что выбор уже сделан.
+  const autoPick = menu.items.findIndex(
+    (it) => it.bodyStart && line >= it.bodyStart && line <= it.bodyEnd,
+  );
+  if (autoPick >= 0) {
+    picked = autoPick;
+    storeMenuPick(key, menu, autoPick);
+  }
+
+  const inMenu = line >= menu.line && line <= menu.end && autoPick < 0;
+  if (inMenu) {
+    menuEl.classList.remove('hidden');
+    menuEl.classList.remove('choice-mode');
+    menuEl.innerHTML = menu.items.map((x, i) => `
+      <button data-i="${i}" class="${i === picked ? 'picked' : ''}" title="стр. ${x.line}">
+        <span>${esc(cleanText(x.text))}</span>
+      </button>`).join('');
+    menuEl.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const it = menu.items[+b.dataset.i];
+      storeMenuPick(key, menu, +b.dataset.i);
+      gotoLine(it.bodyStart || it.line);
+    }));
+    return;
+  }
+
+  if (picked >= 0) {
+    const it = menu.items[picked];
+    menuEl.classList.remove('hidden');
+    menuEl.classList.add('choice-mode');
+    menuEl.innerHTML = `
+      <div class="stage-choice" title="Открыть меню — стр. ${menu.line}">
+        <span class="sc-check">✓</span>
+        <span class="sc-label">выбор</span>
+        <span class="sc-text">${esc(cleanText(it.text))}</span>
+        ${autoPick < 0 ? '<button class="sc-reset" title="Сбросить выбор">×</button>' : ''}
+      </div>`;
+    menuEl.querySelector('.stage-choice').addEventListener('click', (ev) => {
+      if (ev.target.closest('.sc-reset')) return;
+      gotoLine(menu.line);
+    });
+    const reset = menuEl.querySelector('.sc-reset');
+    if (reset) reset.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      delete state.menuPicks[key];
+      renderStageMenu(sc, f, line);
+    });
+  } else {
+    menuEl.classList.add('hidden');
+    menuEl.classList.remove('choice-mode');
+    menuEl.innerHTML = '';
+  }
 }
 
 /* ---------------------------------------------------------------- ассеты UI */
@@ -1592,7 +1859,7 @@ function renderBgGrid(items, source, container) {
             container.querySelectorAll('.asset.selected').forEach((x) => x.classList.remove('selected'));
             el.classList.add('selected');
             state.lastBg = it;
-            toast(`Фон: ${it.key || it.name} (двойной клик — вставить)`);
+            openImagePreview(it, 'bg', source);
           },
         }));
       }
@@ -1615,7 +1882,7 @@ function renderBgGrid(items, source, container) {
         container.querySelectorAll('.asset.selected').forEach((x) => x.classList.remove('selected'));
         el.classList.add('selected');
         state.lastBg = it;
-        toast(`Фон (проект): ${it.name}`);
+        openImagePreview(it, 'bg', source);
       },
     }));
   }
@@ -1659,7 +1926,7 @@ function renderCgGrid(items, source, container) {
             container.querySelectorAll('.asset.selected').forEach((x) => x.classList.remove('selected'));
             el.classList.add('selected');
             state.lastBg = it;
-            toast(`CG: ${it.key || it.name} (двойной клик — вставить)`);
+            openImagePreview(it, 'cg', source);
           },
         }));
       }
@@ -1682,7 +1949,7 @@ function renderCgGrid(items, source, container) {
         container.querySelectorAll('.asset.selected').forEach((x) => x.classList.remove('selected'));
         el.classList.add('selected');
         state.lastBg = it;
-        toast(`CG (проект): ${it.name}`);
+        openImagePreview(it, 'cg', source);
       },
     }));
   }
@@ -2939,11 +3206,11 @@ function openSettingsModal() {
       <small>Сюда кнопка «Установить» копирует мод. На Windows путь ищется в реестре Steam.</small></div>
     <div class="field"><label>Корень проектов</label>
       <input id="cfgProjects" value="${escAttr(c.projects_root || '')}"></div>
-    <div class="field"><label>Документация es-doc-assets</label>
+    <div class="field"><label>Документация (резервный путь)</label>
       <input id="cfgDocs" value="${escAttr(c.docs_dir || '')}"
              placeholder="…/es-doc-assets">
-      <small>Папка репозитория с <code>docs/tree.yaml</code>. Отсюда IDE берёт статьи
-        для встроенной справки. Копировать репозиторий не нужно.</small></div>
+      <small>Встроенная копия в <code>es-doc-assets/</code> рядом с IDE используется
+        автоматически. Это поле нужно, только если встроенной папки нет.</small></div>
     <div class="field-row">
       <div class="field"><label>Порт</label><input id="cfgPort" type="number" value="${escAttr(c.port || 8765)}">
         <small>Применится после перезапуска сервера.</small></div>
@@ -3216,6 +3483,7 @@ function bindGlobal() {
   ta.addEventListener('keydown', (e) => {
     if (window.EditorAssist && EditorAssist.onKeydown(e, ta)) return;
     if (e.key === 'Tab') {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
       const start = ta.selectionStart, end = ta.selectionEnd;
       if (start === end) {
@@ -3272,12 +3540,29 @@ function bindGlobal() {
       e.returnValue = '';
     }
   });
+  function cycleOpenFile(dir) {
+    const files = state.openFiles || [];
+    if (files.length < 2) return;
+    const idx = files.findIndex((f) => f.path === state.activePath);
+    const next = (idx + dir + files.length) % files.length;
+    openFile(files[next].path);
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 's' && (e.ctrlKey || e.metaKey) && !$('#modalRoot').classList.contains('open')) {
       e.preventDefault(); saveFile();
     }
     if (e.key === 'f' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
       e.preventDefault(); openSearchModal();
+    }
+    if (e.key === 'Tab' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      cycleOpenFile(e.shiftKey ? -1 : 1);
+    }
+    if (e.key.toLowerCase() === 'w' && (e.ctrlKey || e.metaKey) && !e.shiftKey
+        && state.activePath && !$('#modalRoot').classList.contains('open')) {
+      e.preventDefault();
+      closeFile(state.activePath);
     }
   });
 }

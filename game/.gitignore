@@ -1,0 +1,7 @@
+*.rpyc
+*.rpymc
+cache/
+saves/
+log.txt
+traceback.txt
+errors.txt

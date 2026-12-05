@@ -21,7 +21,7 @@
     kw: 'K', snip: '★', trans: 'T', atl: 'A', transform: '↗',
     sprite: 'S', bg: 'BG', cg: 'CG', image: 'I', black: '■',
     music: 'M', sfx: 'S', ambience: 'A', movie: '▶', channel: 'C',
-    label: 'L', var: 'V', char: '@', tag: '{', py: 'P', option: 'O',
+    label: 'L', var: 'V', char: '@', tag: '{', py: 'P', option: 'O', screen: '▣',
   };
 
   /* ------------------------------------------------------------- данные */
@@ -184,11 +184,59 @@
     ['renpy.play("audio/$0", channel="sound")', 'проиграть звук'],
     ['renpy.music.play("audio/$0", loop=True)', 'запустить музыку'],
     ['renpy.music.stop(fadeout=1.0)', 'остановить музыку'],
-    ['Movie(play="$0", loop=True)', 'видео на экране'],
-    ['Character("$0")', 'объявить персонажа'],
-    ['renpy.random.choice([$0])', 'случайный выбор'],
+    ['renpy.sound.play("audio/$0")', 'проиграть звук'],
+    ['renpy.sound.stop(fadeout=1.0)', 'остановить звук'],
+    ['renpy.show("$0")', 'показать изображение'],
+    ['renpy.hide("$0")', 'скрыть изображение'],
+    ['renpy.scene()', 'очистить сцену'],
+    ['renpy.say($0, "текст")', 'реплика из Python'],
+    ['renpy.display_menu([$0])', 'меню выбора из Python'],
+    ['renpy.call_screen("$0")', 'вызвать экран'],
+    ['renpy.show_screen("$0")', 'показать экран'],
+    ['renpy.hide_screen("$0")', 'скрыть экран'],
+    ['renpy.get_screen("$0")', 'получить экран'],
+    ['renpy.seen_label("$0")', 'метка уже просмотрена'],
+    ['renpy.loadable("$0")', 'файл существует'],
+    ['renpy.exists("$0")', 'файл существует'],
+    ['renpy.image_size("$0")', 'размер изображения'],
+    ['renpy.get_mouse_pos()', 'позиция мыши'],
+    ['renpy.get_game_runtime()', 'время игры'],
+    ['renpy.free_memory()', 'очистить память'],
     ['renpy.restart_interaction()', 'перерисовать сцену'],
+    ['renpy.random.choice([$0])', 'случайный выбор'],
+    ['renpy.random.randint($0, 10)', 'случайное число'],
+    ['renpy.random.random()', 'случайное 0…1'],
+    ['Character("$0")', 'объявить персонажа'],
+    ['DynamicCharacter("$0", {})', 'персонаж с меняющимся именем'],
+    ['Movie(play="$0", loop=True)', 'видео на экране'],
+    ['Transform("$0")', 'трансформация'],
+    ['ConditionSwitch("$0", "a.png")', 'выбор изображения по условию'],
+    ['Solid("#$0")', 'сплошной цвет'],
+    ['Text("$0")', 'текстовый дисплейбл'],
+    ['Composite((1280, 720), $0)', 'составное изображение'],
+    ['Fixed($0)', 'контейнер'],
+    ['VBox($0)', 'вертикальный контейнер'],
+    ['HBox($0)', 'горизонтальный контейнер'],
+    ['Grid($0)', 'сетка'],
+    ['Null($0)', 'пустой дисплейбл'],
   ].map(([label, detail]) => ({ label, detail, kind: 'py', insert: label }));
+
+  // Специфика «Бесконечного лета»: стили интерфейса, режимы, глобалы.
+  const ES_HELPERS = [
+    ['day_time()', 'дневной стиль интерфейса БЛ'],
+    ['sunset_time()', 'утренне-вечерний стиль интерфейса БЛ'],
+    ['night_time()', 'ночной стиль интерфейса БЛ'],
+    ['prolog_time()', 'стиль интерфейса пролога'],
+    ['set_mode_adv()', 'включить ADV-режим'],
+    ['set_mode_nvl()', 'включить NVL-режим'],
+    ['persistent.sprite_time = "day"', 'оттенок спрайтов: день'],
+    ['persistent.sprite_time = "sunset"', 'оттенок спрайтов: закат'],
+    ['persistent.sprite_time = "night"', 'оттенок спрайтов: ночь'],
+    ['music_list["$0"]', 'музыка из БЛ по ключу'],
+    ['sfx_list["$0"]', 'звук из БЛ по ключу'],
+    ['ambience_list["$0"]', 'амбиенс из БЛ по ключу'],
+    ['store.$0', 'глобальная переменная БЛ'],
+  ].map(([label, detail]) => ({ label, detail, kind: 'py', insert: label, boost: 8 }));
 
   const CHANNELS = [
     ['music', 'музыка · music_list[…]'],
@@ -324,6 +372,15 @@
       return {
         kind: 'transform', title: 'Трансформация', arg: true,
         from: ls + before.lastIndexOf(m[1]), prefix: m[1],
+      };
+    }
+
+    // call screen / show screen / hide screen
+    m = before.match(/^(\s*)(?:call|show|hide)\s+screen\s+([A-Za-z_]\w*)$/);
+    if (m) {
+      return {
+        kind: 'screen', title: 'Экран', arg: true,
+        from: ls + before.lastIndexOf(m[2]), prefix: m[2],
       };
     }
 
@@ -478,7 +535,7 @@
         detail: 'текущая музыка · готовый код', kind: 'snip', boost: 860,
       });
     }
-    return items.concat(STATEMENTS, characterItems(), variableItems());
+    return items.concat(STATEMENTS, ES_HELPERS, characterItems(), variableItems());
   }
 
   function sceneItems() {
@@ -564,6 +621,12 @@
   function labelItems() {
     return (state.project?.meta?.labels || []).map((l) => ({
       label: l.name, insert: l.name, detail: `${l.file}:${l.line}`, kind: 'label',
+    }));
+  }
+
+  function screenItems() {
+    return (state.project?.meta?.screens || []).map((s) => ({
+      label: s.name, insert: s.name, detail: `экран · ${s.file}:${s.line}`, kind: 'screen',
     }));
   }
 
@@ -661,7 +724,7 @@
   }
 
   function pythonItems() {
-    return uniq(PY_HELPERS.concat(variableItems()));
+    return uniq(ES_HELPERS.concat(PY_HELPERS, variableItems()));
   }
 
   function channelItems() {
@@ -678,6 +741,7 @@
       case 'transition': return transitionItems();
       case 'transform': return transformItems();
       case 'label': return labelItems();
+      case 'screen': return screenItems();
       case 'scene':
       case 'show':
         return ctx.kind === 'show' ? showItems() : sceneItems();
@@ -885,6 +949,123 @@
 
   /* --------------------------------------------------------- отступы */
 
+  const PAIRS = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'" };
+  const CLOSERS = new Set([')', ']', '}', '"', "'"]);
+
+  function handleAutoPair(e, ta) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
+    const value = ta.value;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const ch = e.key;
+    const word = /[\wА-Яа-яЁё]/;
+
+    if (PAIRS[ch]) {
+      const next = value[start] || '';
+      // Закрывающий символ уже стоит под курсором — просто перешагиваем.
+      if (start === end && next === PAIRS[ch]) {
+        e.preventDefault();
+        caretTo(ta, start + 1);
+        return true;
+      }
+      // Не автозакрываем кавычку внутри слова (don't, «слово"слово»).
+      if ((ch === "'" || ch === '"')
+          && start === end
+          && word.test(value[start - 1] || '')
+          && word.test(next)) {
+        return false;
+      }
+      // Не вставляем закрывающую скобку прямо перед словом.
+      if (start === end && next && word.test(next) && ch !== '{') return false;
+
+      e.preventDefault();
+      const selected = value.slice(start, end);
+      const close = PAIRS[ch];
+      ta.setRangeText(ch + selected + close, start, end, 'end');
+      ta.setSelectionRange(start + 1, start + 1 + selected.length);
+      dispatchInput(ta);
+      return true;
+    }
+
+    if (CLOSERS.has(ch) && start === end && value[start] === ch
+        && value[start - 1] !== '\\') {
+      e.preventDefault();
+      caretTo(ta, start + 1);
+      return true;
+    }
+
+    if (e.key === 'Backspace' && start === end && start > 0) {
+      const before = value[start - 1];
+      const after = value[start] || '';
+      // Пустая пара () [] {} "" '' — удаляем обе половины.
+      if (PAIRS[before] && PAIRS[before] === after) {
+        e.preventDefault();
+        ta.setRangeText('', start - 1, start + 1, 'end');
+        caretTo(ta, start - 1);
+        dispatchInput(ta);
+        return true;
+      }
+      // Backspace внутри ведущих пробелов — шаг до предыдущего таб-стопа.
+      const ls = lineStartAt(value, start);
+      const leading = value.slice(ls, start);
+      if (/^ +$/.test(leading)) {
+        const remove = ((leading.length - 1) % TAB_STOP) + 1;
+        e.preventDefault();
+        ta.setRangeText('', start - remove, start, 'end');
+        caretTo(ta, start - remove);
+        dispatchInput(ta);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function selectLine(ta) {
+    const value = ta.value;
+    const ls = lineStartAt(value, ta.selectionStart);
+    let le = lineEndAt(value, ta.selectionEnd);
+    if (le < value.length) le += 1;
+    ta.setSelectionRange(ls, le);
+    dispatchInput(ta);
+  }
+
+  function goToLinePrompt() {
+    const ta = $('#editor');
+    if (!ta || !activeFile()) return;
+    const total = ta.value.split('\n').length;
+    const run = (raw) => {
+      const n = parseInt(String(raw || '').trim(), 10);
+      if (Number.isFinite(n)) gotoLine(n);
+    };
+    if (typeof openModal !== 'function') {
+      const v = window.prompt(`Перейти к строке (1–${total}):`, '');
+      if (v != null) run(v);
+      return;
+    }
+    const modal = openModal(
+      'Перейти к строке',
+      `<div class="modal-note">Файл: <b>${esc(activeFile()?.path || '')}</b> · всего строк: ${total}</div>
+       <input id="gotoLineInput" class="modal-input" type="number" min="1" max="${total}"
+              placeholder="Номер строки" spellcheck="false">`,
+      [
+        { label: 'Перейти', primary: true, onClick: () => {
+          run(modal.querySelector('#gotoLineInput')?.value);
+          return true;
+        } },
+        { label: 'Отмена', close: true },
+      ],
+    );
+    const inp = modal.querySelector('#gotoLineInput');
+    inp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        run(inp.value);
+        closeModal();
+      }
+    });
+    setTimeout(() => inp?.select(), 70);
+  }
+
   function indentChunk(chunk, outdent) {
     const lines = chunk.split('\n');
     if (!outdent) {
@@ -1032,10 +1213,10 @@
     const endCol = end - lineStartAt(value, end);
     if (dir < 0) {
       const prev = lines[first - 1];
-      lines.splice(first - 1, 3, ...block, prev);
+      lines.splice(first - 1, block.length + 1, ...block, prev);
     } else {
       const next = lines[last + 1];
-      lines.splice(first, 3, next, ...block);
+      lines.splice(first, block.length + 1, next, ...block);
     }
     const newFirst = first + dir;
     const newValue = lines.join('\n');
@@ -1157,7 +1338,18 @@
       refresh(true);
       return true;
     }
-    if (e.key === 'Tab') {
+    if (mod && !e.altKey && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      goToLinePrompt();
+      return true;
+    }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      selectLine(ta);
+      return true;
+    }
+    if (handleAutoPair(e, ta)) return true;
+    if (e.key === 'Tab' && !mod) {
       e.preventDefault();
       handleTab(e, ta);
       return true;

@@ -33,8 +33,10 @@ RE_STRING = re.compile(r"^(\s*)([\"'])")
 RE_MENU = re.compile(r"^(\s*)menu\s*:")
 RE_TRANSFORM = re.compile(r"^(\s*)transform\s+([A-Za-z_]\w*)")
 RE_SCREEN = re.compile(r"^(\s*)screen\s+([A-Za-z_]\w*)")
-RE_VARIABLE = re.compile(r"^(\s*)(?:define|default)\s+([A-Za-z_]\w*)\s*(?:=|$)")
-RE_PY_ASSIGN = re.compile(r"^(\s*)\$\s*([A-Za-z_]\w*)\s*=")
+RE_VARIABLE = re.compile(
+    r"^(\s*)(?:define|default)\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:[+\-*/%|&^]?=|$)")
+RE_PY_ASSIGN = re.compile(
+    r"^(\s*)\$?\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:[+\-*/%|&^]?=)(?!=)")
 
 TEXT_KEYWORDS = {
     "centered", "extend", "nvl", "voice", "pause", "window", "show", "hide",
@@ -88,6 +90,36 @@ def strip_comment(line):
     return "".join(out).rstrip()
 
 
+def bracket_balance(line):
+    """Проверяет (), [] и {} вне строк. Возвращает текст проблемы или ''."""
+    closers = {")": "(", "]": "[", "}": "{"}
+    stack, quote, esc = [], None, False
+    for ch in line:
+        if esc:
+            esc = False
+            continue
+        if quote:
+            if ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            stack.append(ch)
+        elif ch in closers:
+            if stack and stack[-1] == closers[ch]:
+                stack.pop()
+            else:
+                return f"лишняя «{ch}»"
+    if quote:
+        return "не закрыта кавычка"
+    if stack:
+        return "не закрыта «" + "".join(stack) + "»"
+    return ""
+
+
 def parse_image_aliases(text):
     """image <name> = "path" -> {name: path}."""
     out = {}
@@ -117,6 +149,7 @@ class Linter:
         self.aliases = {}      # "gv_x attr" -> (file, line, path)
         self.speakers = set(BUILTIN_SPEAKERS)
         self.shown = {}        # file -> set(tag) (для предупреждений)
+        self.references = set()  # лейблы из jump/call и экранных Jump/Call
 
     # ---------- helpers ----------
     def add(self, severity, file, line, message, code=""):
@@ -289,6 +322,11 @@ class Linter:
                     py_indent = indent
                     continue
                 if re.match(r"^\s*\$\s", line):
+                    bad = bracket_balance(line)
+                    if bad:
+                        self.add("error", rel, i,
+                                 f"$ {raw.strip()[1:].strip()[:70]} — {bad}.",
+                                 "brackets")
                     continue
 
                 # кавычки
@@ -299,6 +337,7 @@ class Linter:
                 m = RE_JUMP.match(line)
                 if m:
                     target = m.group(3)
+                    self.references.add(target)
                     if target not in self.labels and target not in (
                             "quit", "start", "splashscreen", "after_load",
                             "before_main_menu", "main_menu", "game_menu"):
@@ -404,10 +443,41 @@ class Linter:
                     if not found:
                         self.add("warning", rel, i, "menu: без вариантов выбора.", "empty-menu")
 
+    def check_unused_labels(self, texts):
+        """Предупреждает о лейблах, на которые никто не переходит.
+
+        Точками входа считаются лейблы из mods[...], первый лейбл проекта,
+        имя папки проекта и стандартные служебные лейблы Ren'Py. Ссылки
+        собираются из jump/call, а также из screen action Jump/Call.
+        """
+        entries = {
+            "start", "splashscreen", "after_load", "before_main_menu",
+            "main_menu", "game_menu", self.project_dir.name,
+        }
+        for text in texts.values():
+            for m in re.finditer(
+                    r'mods\[\s*["\']([^"\']+)["\']\s*\]\s*=', text):
+                entries.add(m.group(1))
+            for m in re.finditer(
+                    r'\b(?:Jump|Call|jump|call)\s*\(\s*["\']([A-Za-z_]\w*)["\']',
+                    text):
+                self.references.add(m.group(1))
+        first = next(iter(self.labels), None)
+        if first:
+            entries.add(first)
+        for name, (rel, line) in self.labels.items():
+            if name in entries or name in self.references:
+                continue
+            self.add("warning", rel, line,
+                     f"Лейбл «{name}» нигде не вызывается — висячая метка. "
+                     "Добавь переход на неё или удали.",
+                     "unused-label")
+
     def run(self):
         texts = self.collect()
         self.check_alias_files()
         self.check_content(texts)
+        self.check_unused_labels(texts)
         # стабильный порядок и дедуп
         seen, out = set(), []
         order = {"error": 0, "warning": 1, "info": 2}

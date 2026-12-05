@@ -1,0 +1,49 @@
+# -*- coding: utf-8 -*-
+# ЗАДАНИЕ «Найди ошибки».
+# В этом файле намеренно оставлены ошибки разных типов.
+# Задача: найти их, исправить и добиться прохождения renpy lint.
+
+image bg bugs_room = Solid("#2a2130", xysize=(1280, 720))
+image bugs_teapot = Solid("#b08d28", xysize=(200, 200))
+
+define bugs_hero = Character("Герой", color="#9be2b4")
+
+default bugs_score = 0
+
+label bugs_start
+    scene bg bugs_room with fade
+    show bugs_teapot at right with dissolve
+
+    bugs_hero "Здесь спрятаны ошибки разных типов."
+
+    $ bugs_items = ["чай", "печенье", "варенье"
+    $ bugs_bonus += 1
+
+    bugs_hero "Незакрытый тег: {b}этот текст должен быть жирным"
+
+    show heroe happy at left
+
+    play music "audio/lost_track.ogg"
+
+    menu:
+        "Налить чай":
+        $ bugs_score += 1
+        bugs_hero "Чай налит. Печенье найдено: [bugs_items[1]]."
+
+    call bugs_missing_help
+
+    bugs_hero "Проверка завершена."
+
+    jump bugs_final
+
+label bugs_final:
+    bugs_hero "Финал: [bugs_score]."
+    return
+
+label bugs_final:
+    bugs_hero "Дубликат метки."
+    return
+
+label bugs_help:
+    show bugs_teapot
+    bugs_hero "Подсказка закрыта."

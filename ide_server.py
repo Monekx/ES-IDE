@@ -80,13 +80,41 @@ class Handler(BaseHTTPRequestHandler):
         if "--verbose" in sys.argv:
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
+    # ---------- защита локального сервера ----------
+    HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+    def _local_origin(self, header):
+        """Origin/Host вида «127.0.0.1:8765» (или «[::1]:8765») — это мы же."""
+        raw = (header or "").strip().lower()
+        m = re.match(r"^(?:(?:https?)://)?(\[[^\]]+\]|[^:/\s]+)(?::(\d+))?$", raw)
+        if not m:
+            return False
+        name = m.group(1).strip("[]")
+        port = int(m.group(2)) if m.group(2) else 80
+        return name in self.HOSTS and port == self.server.server_address[1]
+
+    def guard(self):
+        """Отсекает чужие веб-страницы (CSRF) и DNS rebinding.
+
+        Браузер всегда шлёт Origin для POST, поэтому страница со стороннего
+        сайта не сможет писать файлы через локальный порт. Host сверяется,
+        чтобы имя, указывающее на 127.0.0.1 через DNS, тоже не прошло.
+        """
+        if not self._local_origin(self.headers.get("Host")):
+            self.error(403, "доступ только с локального адреса")
+            return False
+        origin = self.headers.get("Origin")
+        if origin and not self._local_origin(origin):
+            self.error(403, "доступ только с локального адреса")
+            return False
+        return True
+
     def send_bytes(self, data, mime="application/octet-stream", code=200, cache=True):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         if cache:
             self.send_header("Cache-Control", "public, max-age=86400")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
 
@@ -100,6 +128,7 @@ class Handler(BaseHTTPRequestHandler):
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 64 * 1024 * 1024:
+            self.close_connection = True
             raise ValueError("тело запроса слишком большое")
         return self.rfile.read(n) if n else b""
 
@@ -115,14 +144,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- HTTP ----------
     def do_OPTIONS(self):
+        if not self.guard():
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Allow", "GET, POST, OPTIONS")
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
+        if not self.guard():
+            return
         try:
             if path.startswith("/api/"):
                 return self.api_get(path)
@@ -142,6 +174,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if not self.guard():
+            return
         try:
             return self.api_post(path)
         except (BrokenPipeError, ConnectionResetError):
@@ -377,7 +411,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(chunk)))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "public, max-age=86400")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(chunk)
 
@@ -409,7 +442,6 @@ class Handler(BaseHTTPRequestHandler):
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Cache-Control", "public, max-age=86400")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         with p.open("rb") as fh:
             fh.seek(start)
@@ -637,7 +669,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=None)
     ap.add_argument("--port", type=int, default=None)
-    ap.add_argument("--open", action="store_true")
+    ap.add_argument("--open", action="store_true",
+                    help="открыть IDE в браузере по умолчанию")
+    ap.add_argument("--window", action="store_true",
+                    help="открыть отдельное окно WebView (без Electron)")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -659,6 +694,39 @@ def main():
 
     url = f"http://{host}:{port}/"
     print(f"\n  BL Mod IDE  →  {url}\n  Ctrl+C — остановить\n", flush=True)
+
+    if args.window:
+        import ide_webview
+
+        if not ide_webview.has_display():
+            print("  Графическое окружение не найдено — окно не открываю.", flush=True)
+            print(f"  Открой вручную: {url}\n", flush=True)
+            try:
+                httpd.serve_forever()
+            except KeyboardInterrupt:
+                print("\nПока.")
+            return 0
+
+        server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            shown = ide_webview.open_window(url)
+        except KeyboardInterrupt:
+            shown = True
+        except Exception as exc:
+            print(f"  Не удалось открыть окно: {exc}", flush=True)
+            shown = False
+        if not shown:
+            print("  Открыто в браузере. Ctrl+C — остановить.\n", flush=True)
+            try:
+                while True:
+                    threading.Event().wait(0.5)
+            except KeyboardInterrupt:
+                pass
+        httpd.shutdown()
+        print("\nПока.")
+        return 0
+
     if args.open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
