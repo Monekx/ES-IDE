@@ -22,6 +22,8 @@ import ide_project as P
 import ide_rpy as R
 
 IDE_DIR = Path(__file__).resolve().parent
+if str(IDE_DIR) not in sys.path:
+    sys.path.insert(0, str(IDE_DIR))
 WEB_DIR = IDE_DIR / "web"
 
 MIME = {
