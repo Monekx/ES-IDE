@@ -1,0 +1,13 @@
+label epilogue_sl:
+    "..."
+    window hide
+    scene bg bus_stop
+    show snow
+    with fade2
+    window show
+    "..."
+    window hide
+    hide snow
+    show heavy_snow
+    with fade
+    window show

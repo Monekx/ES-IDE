@@ -1,11 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$HERE"
+cd "$(dirname "$0")"
 
-ARGS=()
-if [ "${BL_NO_WINDOW:-0}" = "1" ]; then
-  ARGS=()
+BIN="./bl_mod_ide"
+PORT="${BL_PORT:-8765}"
+HOST="${BL_HOST:-127.0.0.1}"
+NO_WINDOW="${BL_NO_WINDOW:-0}"
+
+needs_build() {
+  [ ! -x "$BIN" ] && return 0
+  for f in *.go go.mod; do
+    [ -f "$f" ] && [ "$f" -nt "$BIN" ] && return 0
+  done
+  return 1
+}
+
+if needs_build; then
+  echo "Собираю BL Mod IDE (Go)..."
+  go build -o "$BIN" .
 fi
 
-exec python3 ide_server.py "${ARGS[@]}" "$@"
+args=(--host "$HOST" --port "$PORT")
+if [ "$NO_WINDOW" != "1" ]; then
+  # in desktop session run.sh opens app window, otherwise browser mode is less useful
+  args+=(--window)
+fi
+
+exec "$BIN" "${args[@]}"

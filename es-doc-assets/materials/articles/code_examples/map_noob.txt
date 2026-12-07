@@ -1,0 +1,5 @@
+init python:
+    screen_map_condition = [False] * 7 # Можно сделать и словарь
+    screen_map_count = 0
+    screen_map_label = 'screen_map_after_walk'
+    screen_map_need_count = 1

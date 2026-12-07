@@ -1,0 +1,7 @@
+init python:
+    modGallery = Gallery()
+    page = 0
+    gallery_mode = "cg"
+
+    modGallery.locked_button = get_image("gui/gallery/not_opened_idle.png")
+    modGallery.navigation = False

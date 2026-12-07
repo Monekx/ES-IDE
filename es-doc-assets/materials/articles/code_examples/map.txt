@@ -1,0 +1,14 @@
+label test_map_mod:
+
+    window hide
+
+    $ init_map_zones_mymod() # Объявляем нашу карту.
+    $ disable_all_zones_mymod() # Отключаем все зоны, если были ранее включены
+    $ set_zone_mymod("house_1", "label_of_house")   # Выделяем на карте домик №1, при нажатии — прыжок на лейбл домика
+                                                    # Название остальных мест можно взять из списка store.map_zones_mymod, что в map_mymod
+    $ show_map_mymod() # Показываем нашу карту
+
+label label_of_house:
+    window show
+
+    "А вот и лейбл нашего домика."

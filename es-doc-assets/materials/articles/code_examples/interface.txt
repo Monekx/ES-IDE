@@ -1,0 +1,16 @@
+# Лейбл с которого будет запускаться мод.
+label my_mod_index:
+    window hide # Скрываем текстбокс.
+    stop music fadeout 3 # Останавливаем музыку.
+    scene bg black with fade2 # Переходим на сцену с чёрным экраном.
+    $ my_mod_screens_save_act() # Сохраняем экраны из оригинала и заменяем на собственные.
+    return # С помощью return попадаем в главное меню игры.
+
+
+# Лейбл выхода из мода.
+label my_mod_true_exit:
+    window hide # Скрываем текстбокс.
+    stop music fadeout 3 # Останавливаем музыку.
+    scene black with fade # Переходим на сцену с чёрным экраном.
+    $ my_mod_screens_diact() # Делаем обратную замену экранов мода на оригинальные.
+    $ MainMenu(confirm=False)() # Выходим в главное меню.

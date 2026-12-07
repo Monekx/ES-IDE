@@ -1,0 +1,3 @@
+init python:
+    ModuleInstaller_mymod = ModuleInstaller_mymod("testmod")
+    moduleInstaller_mymod.download_module("pydub") # Модуль pydub скачивается с помощью pip

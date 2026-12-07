@@ -1,0 +1,1 @@
+image hiyori = Live2D("Resources/Hiyori", base=.6, loop=True)

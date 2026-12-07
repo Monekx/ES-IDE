@@ -29,7 +29,7 @@ init:
 
 ## Автоматическое объявление файлов (для начинающих)
 
-[autoinitialization_noob.rpy](/docs/download/code_examples/autoinitialization_noob.rpy)
+[autoinitialization_noob.txt](/docs/download/code_examples/autoinitialization_noob.txt)
 
 Данный отрезок кода автоматически объявляет все изображения и звуки вашего мода.
 
@@ -67,7 +67,7 @@ init:
 
 ## Автоматическое объявление персонажей и интересные плюшки
 
-[characters.rpy](/docs/download/code_examples/characters.rpy)
+[characters.txt](/docs/download/code_examples/characters.txt)
 
 Позволяет автоматически объявить персонажей с БЛ-like стилем текста, исключая возможность создания конфликтов с другими модами. Не забудьте заменить `mymod` на свой вариант.
 
@@ -211,7 +211,7 @@ label mymod:
 
 ## Эффект падающих частиц
 
-[snow.rpy](/docs/download/code_examples/snow.rpy)
+[snow.txt](/docs/download/code_examples/snow.txt)
 
 В коде игры уже предусмотрено использование частиц - снега. Имеются два варианта:
 
@@ -382,7 +382,7 @@ label test_label:
 
 ## Создание собственной карты
 
-[map.rpy](/docs/download/code_examples/map.rpy)
+[map.txt](/docs/download/code_examples/map.txt)
 
 [map.zip](/docs/download/code_examples/map.zip)
 
@@ -440,7 +440,7 @@ label label_of_house:
 
 ## Создание собственной карты (для начинающих)
 
-[map_noob.rpy](/docs/download/code_examples/map_noob.rpy)
+[map_noob.txt](/docs/download/code_examples/map_noob.txt)
 
 В исходном коде игры и во многих модах можно увидеть похожий код для использования карты внутри игры. Но этот метод достаточно сложен в понимании для новичка. Поэтому далее будет показан пример кода для использования карты в вашей модификации.
 
@@ -560,7 +560,7 @@ label screen_map_error_place:
 
 ## Замена интерфейса
 
-[interface.rpy](/docs/download/code_examples/interface.rpy)
+[interface.txt](/docs/download/code_examples/interface.txt)
 
 Под интерфейсом предполагаются внутриигровые экраны, с которыми взаимодействует пользователь, такие как:
 
@@ -630,7 +630,7 @@ action [(Function(my_mod_screens_diact)), MainMenu(False)]
 
 ## Создание галереи
 
-[gallery.rpy](/docs/download/code_examples/gallery.rpy)
+[gallery.txt](/docs/download/code_examples/gallery.txt)
 
 Код представляет собой полноценную галерею, поделённую на 2 раздела — иллюстрации (CG) и фоны (BG).
 
@@ -810,7 +810,7 @@ text pages:
 
 ## Перевод мода
 
-[translate.rpy](/docs/download/code_examples/translate.rpy)
+[translate.txt](/docs/download/code_examples/translate.txt)
 
 Нижеприведённый код позволит перевести ваш мод на другие языки. В примере показан перевод на английский.
 
@@ -938,7 +938,7 @@ label translator_mod:
 
 ## Интеграция Live2D
 
-[live2d.rpy](/docs/download/code_examples/live2d.rpy)
+[live2d.txt](/docs/download/code_examples/live2d.txt)
 
 Позволяет интегрировать Live2D в БЛ без необходимости что-либо докачивать. DLL с Live2D автоматически устанавливается в папку `Everlasting Summer/lib/Ваша_ОС`. Поддерживаются Windows, Linux, Mac и, возможно, Android и Web.
 
@@ -1031,7 +1031,7 @@ init:
 
 ## Интеграция Python-модулей
 
-[moduleInstaller.rpy](/docs/download/code_examples/moduleInstaller.rpy)
+[moduleInstaller.txt](/docs/download/code_examples/moduleInstaller.txt)
 
 Позволяет устанавливать сторонние Python-модули в ваш мод.
 
@@ -1076,7 +1076,7 @@ init python:
 
 ## Показ всех объявленных персонажей
 
-[characterExport.rpy](/docs/download/code_examples/characterExport.rpy)
+[characterExport.txt](/docs/download/code_examples/characterExport.txt)
 
 Записывает всех существующих персонажей в БЛ в файл `characters.txt` (который автоматически создаётся в главной директории БЛ) и открывает его.
 
