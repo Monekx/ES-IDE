@@ -7,6 +7,7 @@ set "PORT=%BL_PORT%"
 if "%PORT%"=="" set "PORT=8765"
 set "HOST=%BL_HOST%"
 if "%HOST%"=="" set "HOST=127.0.0.1"
+set "NO_WINDOW=%BL_NO_WINDOW%"
 
 where go >nul 2>&1
 if errorlevel 1 (
@@ -26,7 +27,7 @@ for %%F in ("%~dp0*.go") do (
 goto run
 
 :build
-echo [INFO] Сборка BL Mod IDE (Go)...
+echo [INFO] Сборка BL Mod IDE (Go backend + web UI)...
 go build -o "%~dp0bl_mod_ide.exe" .
 if errorlevel 1 (
   echo [ERROR] Сборка не удалась.
@@ -36,13 +37,17 @@ if errorlevel 1 (
 
 :run
 echo [INFO] Запуск BL Mod IDE...
-"%~dp0bl_mod_ide.exe" --host "%HOST%" --port "%PORT%" --window %*
+if "%NO_WINDOW%"=="1" (
+  "%~dp0bl_mod_ide.exe" --host "%HOST%" --port "%PORT%" --server %*
+) else (
+  "%~dp0bl_mod_ide.exe" --host "%HOST%" --port "%PORT%" --window %*
+)
 set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="0" (
-  echo [INFO] Сервер остановлен.
+  echo [INFO] Приложение закрыто.
 ) else (
-  echo [ERROR] Сервер завершился с кодом %RC%.
+  echo [ERROR] Приложение завершилось с кодом %RC%.
 )
 pause
 exit /b %RC%

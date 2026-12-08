@@ -5,3 +5,9 @@ config.json
 .python/
 *.log
 .DS_Store
+
+# Electron packaging
+desktop/electron/node_modules/
+desktop/electron/dist/
+desktop/electron/bin/
+desktop/electron/package-lock.json

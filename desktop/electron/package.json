@@ -1,0 +1,50 @@
+{
+  "name": "bl-mod-ide-electron",
+  "productName": "BL Mod IDE",
+  "private": true,
+  "version": "0.1.0",
+  "description": "BL Mod IDE desktop app (Electron + Go backend)",
+  "author": "BL Mod IDE",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack:win": "electron-builder --win portable --x64",
+    "dist:win": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "31.7.7",
+    "electron-builder": "24.13.3"
+  },
+  "build": {
+    "appId": "com.blmod.ide",
+    "productName": "BL Mod IDE",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "asar": true,
+    "extraResources": [
+      {
+        "from": "bin/",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "BL-Mod-IDE-${version}-win-x64.exe"
+    }
+  }
+}

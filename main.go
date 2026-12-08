@@ -19,7 +19,9 @@ func main() {
 	host := flag.String("host", "", "host")
 	port := flag.Int("port", 0, "port")
 	openBrowser := flag.Bool("open", false, "open in default browser")
-	window := flag.Bool("window", false, "open app window")
+	window := flag.Bool("window", false, "open app window (browser app mode)")
+	serverMode := flag.Bool("server", true, "run HTTP server + web UI (default)")
+	guiMode := flag.Bool("gui", false, "run experimental native GUI (requires -tags nativeui build)")
 	verbose := flag.Bool("verbose", false, "verbose")
 	flag.Parse()
 
@@ -40,6 +42,16 @@ func main() {
 	}
 
 	app := NewApp(cfg, *verbose)
+
+	// Experimental native GUI mode (only when explicitly requested).
+	if *guiMode {
+		if hasDisplay() {
+			runNativeGUI(app)
+			return
+		}
+		fmt.Println("  Графическое окружение не найдено — запускаю серверный режим.")
+	}
+	_ = serverMode
 
 	var ln net.Listener
 	var err error

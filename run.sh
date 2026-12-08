@@ -9,7 +9,7 @@ NO_WINDOW="${BL_NO_WINDOW:-0}"
 
 needs_build() {
   [ ! -x "$BIN" ] && return 0
-  for f in *.go go.mod; do
+  for f in *.go go.mod go.sum; do
     [ -f "$f" ] && [ "$f" -nt "$BIN" ] && return 0
   done
   return 1
@@ -22,8 +22,10 @@ fi
 
 args=(--host "$HOST" --port "$PORT")
 if [ "$NO_WINDOW" != "1" ]; then
-  # in desktop session run.sh opens app window, otherwise browser mode is less useful
+  # Web UI in browser app-window mode (separate window, no tabs/address bar when supported).
   args+=(--window)
+else
+  args+=(--server)
 fi
 
 exec "$BIN" "${args[@]}"
