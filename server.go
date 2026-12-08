@@ -1,8 +1,10 @@
 package main
 
 import (
+	"embed"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +14,9 @@ import (
 	"strings"
 	"sync"
 )
+
+//go:embed web/*
+var embeddedWeb embed.FS
 
 type App struct {
 	mu      sync.Mutex
@@ -139,25 +144,28 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request) {
 		rel = strings.TrimPrefix(rel, "static/")
 	}
 	if rel == "favicon.ico" {
-		writeBytes(w, 200, "image/svg+xml", []byte("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#e0a45a'/></svg>"), true)
+		writeBytes(w, 200, "image/svg+xml", []byte("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#7aa2c8'/><text x='16' y='22' font-family='sans-serif' font-size='13' font-weight='700' text-anchor='middle' fill='#1f252b'>BL</text></svg>"), false)
 		return
 	}
-	full, err := safeJoin(filepath.Join(ideDir(), "web"), rel)
-	if err != nil {
-		writeErr(w, 403, err.Error())
-		return
+	// Prefer external web/ next to binary for local hacking, fallback to embedded.
+	fullDisk := filepath.Join(ideDir(), "web", filepath.FromSlash(rel))
+	var b []byte
+	var err error
+	if fileExists(fullDisk) {
+		b, err = os.ReadFile(fullDisk)
+	} else {
+		b, err = fs.ReadFile(embeddedWeb, "web/"+rel)
 	}
-	b, err := os.ReadFile(full)
 	if err != nil {
 		writeErr(w, 404, "не найдено: "+rel)
 		return
 	}
 	cache := true
-	ext := strings.ToLower(filepath.Ext(full))
+	ext := strings.ToLower(filepath.Ext(rel))
 	if ext == ".html" || ext == ".js" || ext == ".css" {
 		cache = false
 	}
-	writeBytes(w, 200, fileMIME(full), b, cache)
+	writeBytes(w, 200, fileMIME(rel), b, cache)
 }
 
 func query(r *http.Request, key string) string { return r.URL.Query().Get(key) }
@@ -169,10 +177,11 @@ func (a *App) apiGet(w http.ResponseWriter, r *http.Request) {
 		projects, _ := listProjects(cfg.ProjectsRoot)
 		disc := discoverPaths()
 		docsRoot := discoverDocsRoot(cfg)
+		docsSrc := currentDocsSource(cfg)
 		writeJSON(w, 200, map[string]any{
 			"game_dir": cfg.GameDir, "workshop_dir": cfg.WorkshopDir, "projects_root": cfg.ProjectsRoot,
 			"docs_dir": cfg.DocsDir, "host": cfg.Host, "port": cfg.Port, "lint_command": cfg.LintCommand,
-			"projects": projects, "game_ok": validateGameDir(cfg.GameDir), "docs_ok": docsRoot != "", "docs_root": docsRoot,
+			"projects": projects, "game_ok": validateGameDir(cfg.GameDir), "docs_ok": true, "docs_root": docsSrc.rootLabel(), "docs_root_external": docsRoot,
 			"discovery": disc,
 		})
 	case "/api/docs":
@@ -203,14 +212,20 @@ func (a *App) apiGet(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 404, err.Error())
 			return
 		}
-		b, err := os.ReadFile(p)
+		var b []byte
+		if strings.HasPrefix(p, "embed:") {
+			b, err = fs.ReadFile(embeddedDocs, strings.TrimPrefix(p, "embed:"))
+		} else {
+			b, err = os.ReadFile(p)
+		}
 		if err != nil {
 			writeErr(w, 404, err.Error())
 			return
 		}
-		mimeType := fileMIME(p)
+		name := filepath.Base(strings.TrimPrefix(p, "embed:"))
+		mimeType := fileMIME(name)
 		if kind == "download" {
-			w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(filepath.Base(p)))
+			w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
 		}
 		writeBytes(w, 200, mimeType, b, true)
 	case "/api/discover":
@@ -326,7 +341,8 @@ func (a *App) apiPost(w http.ResponseWriter, r *http.Request) {
 			a.assets = nil
 			a.mu.Unlock()
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "config": a.getConfig(), "game_ok": validateGameDir(cfg.GameDir)})
+		docsSrc := currentDocsSource(a.getConfig())
+		writeJSON(w, 200, map[string]any{"ok": true, "config": a.getConfig(), "game_ok": validateGameDir(cfg.GameDir), "docs_ok": true, "docs_root": docsSrc.rootLabel()})
 	case "/api/projects":
 		var data map[string]string
 		if err := decodeBodyJSON(r, &data); err != nil {

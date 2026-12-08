@@ -1,7 +1,9 @@
 package main
 
 import (
+	"embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +12,9 @@ import (
 	"sync"
 	"unicode/utf8"
 )
+
+//go:embed all:es-doc-assets
+var embeddedDocs embed.FS
 
 type DocsArticle struct {
 	Name     string   `json:"name"`
@@ -45,7 +50,80 @@ var docsCache struct {
 	ok   bool
 }
 
+type docsSource struct {
+	root     string
+	embedded bool
+}
+
 func bundledDocsDir() string { return filepath.Join(ideDir(), "es-doc-assets") }
+
+func currentDocsSource(cfg Config) docsSource {
+	if root := discoverDocsRoot(cfg); root != "" {
+		return docsSource{root: root, embedded: false}
+	}
+	// Embedded docs always available.
+	return docsSource{root: "embedded:es-doc-assets", embedded: true}
+}
+
+func (s docsSource) docsDir() string {
+	if s.embedded {
+		return "es-doc-assets/docs"
+	}
+	return docsDir(s.root)
+}
+
+func (s docsSource) rootLabel() string {
+	if s.embedded {
+		return "embedded:es-doc-assets"
+	}
+	return s.root
+}
+
+func (s docsSource) readFile(name string) ([]byte, error) {
+	if s.embedded {
+		return fs.ReadFile(embeddedDocs, name)
+	}
+	return os.ReadFile(name)
+}
+
+func (s docsSource) readDoc(name string) ([]byte, error) {
+	return s.readFile(filepath.ToSlash(filepath.Join(s.docsDir(), name)))
+}
+
+func (s docsSource) readDir(name string) ([]os.DirEntry, error) {
+	if s.embedded {
+		entries, err := fs.ReadDir(embeddedDocs, name)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]os.DirEntry, 0, len(entries))
+		out = append(out, entries...)
+		return out, nil
+	}
+	return os.ReadDir(name)
+}
+
+func (s docsSource) exists(name string) bool {
+	b, err := s.readFile(name)
+	return err == nil && b != nil
+}
+
+func (s docsSource) sig() string {
+	if s.embedded {
+		// stable enough for packaged binary; can be replaced by build version later
+		b, err := fs.ReadFile(embeddedDocs, "es-doc-assets/docs/tree.yaml")
+		if err != nil {
+			return "embedded|0"
+		}
+		return fmt.Sprintf("embedded|%d", len(b))
+	}
+	d := docsDir(s.root)
+	st, err := os.Stat(filepath.Join(d, "tree.yaml"))
+	if err != nil {
+		return s.root + "|0|0"
+	}
+	return fmt.Sprintf("%s|%d|%d", s.root, st.ModTime().UnixNano(), st.Size())
+}
 
 func looksLikeDocsRoot(path string) bool {
 	if !dirExists(path) {
@@ -104,17 +182,8 @@ func docsDir(root string) string {
 	return root
 }
 
-func docsSig(root string) string {
-	d := docsDir(root)
-	st, err := os.Stat(filepath.Join(d, "tree.yaml"))
-	if err != nil {
-		return root + "|0|0"
-	}
-	return fmt.Sprintf("%s|%d|%d", root, st.ModTime().UnixNano(), st.Size())
-}
-
-func readDocText(path string) string {
-	b, err := os.ReadFile(path)
+func readDocTextFromSource(src docsSource, name string) string {
+	b, err := src.readDoc(name)
 	if err != nil {
 		return ""
 	}
@@ -147,11 +216,10 @@ func docsTitle(text, fallback string) string {
 
 func wordCount(text string) int { return len(wordRE.FindAllString(text, -1)) }
 
-func articleMeta(d, name string) map[string]any {
-	path := filepath.Join(d, name+".md")
+func articleMeta(src docsSource, name string) map[string]any {
 	text := ""
 	missing := true
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := src.readDoc(name + ".md"); err == nil {
 		missing = false
 		if len(b) > 4000000 {
 			b = b[:4000000]
@@ -159,13 +227,7 @@ func articleMeta(d, name string) map[string]any {
 		text = string(b)
 	}
 	words := wordCount(text)
-	minutes := words / 170
-	if minutes < 1 {
-		minutes = 1
-	}
-	if words == 0 {
-		minutes = 1
-	}
+	minutes := 1
 	if words > 0 {
 		minutes = int((float64(words) / 170.0) + 0.5)
 		if minutes < 1 {
@@ -347,7 +409,7 @@ func trimYamlString(s string) string {
 	return s
 }
 
-func normalizeDocs(items []any, d string, group []string, out *[]map[string]any, seen map[string]bool) []any {
+func normalizeDocs(items []any, src docsSource, group []string, out *[]map[string]any, seen map[string]bool) []any {
 	result := []any{}
 	for _, item := range items {
 		switch v := item.(type) {
@@ -360,7 +422,7 @@ func normalizeDocs(items []any, d string, group []string, out *[]map[string]any,
 			if name == "" || seen[name] {
 				continue
 			}
-			meta := articleMeta(d, name)
+			meta := articleMeta(src, name)
 			if meta["missing"].(bool) {
 				continue
 			}
@@ -372,7 +434,7 @@ func normalizeDocs(items []any, d string, group []string, out *[]map[string]any,
 			if h, ok := v["heading"]; ok {
 				title := fmt.Sprint(h)
 				childrenRaw, _ := v["children"].([]any)
-				children := normalizeDocs(childrenRaw, d, append(append([]string{}, group...), title), out, seen)
+				children := normalizeDocs(childrenRaw, src, append(append([]string{}, group...), title), out, seen)
 				if len(children) > 0 {
 					result = append(result, map[string]any{"type": "heading", "title": title, "children": children})
 				}
@@ -383,7 +445,7 @@ func normalizeDocs(items []any, d string, group []string, out *[]map[string]any,
 				if name == "" {
 					continue
 				}
-				meta := articleMeta(d, name)
+				meta := articleMeta(src, name)
 				var node map[string]any
 				if meta["missing"].(bool) {
 					node = map[string]any{"type": "doc", "name": name, "title": name, "status": "", "words": 0, "minutes": 1, "group": append([]string{}, group...), "children": []any{}}
@@ -393,7 +455,7 @@ func normalizeDocs(items []any, d string, group []string, out *[]map[string]any,
 					*out = append(*out, node)
 				}
 				childrenRaw, _ := v["children"].([]any)
-				node["children"] = normalizeDocs(childrenRaw, d, append(append([]string{}, group...), fmt.Sprint(node["title"])), out, seen)
+				node["children"] = normalizeDocs(childrenRaw, src, append(append([]string{}, group...), fmt.Sprint(node["title"])), out, seen)
 				result = append(result, node)
 			}
 		}
@@ -420,16 +482,15 @@ func countArticles(node map[string]any) int {
 	return n
 }
 
-func buildDocsIndex(root string) map[string]any {
-	d := docsDir(root)
-	rawTree := parseYAMLTree(readDocText(filepath.Join(d, "tree.yaml")))
+func buildDocsIndex(src docsSource) map[string]any {
+	rawTree := parseYAMLTree(readDocTextFromSource(src, "tree.yaml"))
 	out := []map[string]any{}
 	seen := map[string]bool{}
-	tree := normalizeDocs(rawTree, d, []string{}, &out, seen)
+	tree := normalizeDocs(rawTree, src, []string{}, &out, seen)
 
 	extras := []map[string]any{}
 	hidden := map[string]bool{"dev": true}
-	entries, _ := os.ReadDir(d)
+	entries, _ := src.readDir(src.docsDir())
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, e := range entries {
 		if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".md" {
@@ -439,7 +500,7 @@ func buildDocsIndex(root string) map[string]any {
 		if seen[name] || strings.HasPrefix(name, ".") || hidden[name] {
 			continue
 		}
-		meta := articleMeta(d, name)
+		meta := articleMeta(src, name)
 		if meta["missing"].(bool) {
 			continue
 		}
@@ -465,8 +526,8 @@ func buildDocsIndex(root string) map[string]any {
 	}
 	return map[string]any{
 		"ok":       true,
-		"root":     root,
-		"docs_dir": d,
+		"root":     src.rootLabel(),
+		"docs_dir": src.docsDir(),
 		"tree":     tree,
 		"articles": out,
 		"extras":   extras,
@@ -476,21 +537,18 @@ func buildDocsIndex(root string) map[string]any {
 }
 
 func docsIndex(cfg Config) map[string]any {
-	root := discoverDocsRoot(cfg)
-	if root == "" {
-		return map[string]any{"ok": false, "root": "", "docs_dir": "", "tree": []any{}, "articles": []any{}, "extras": []any{}, "groups": []any{}, "counts": map[string]any{"articles": 0, "words": 0}}
-	}
-	sig := docsSig(root)
+	src := currentDocsSource(cfg)
+	sig := src.sig()
 	docsMu.Lock()
-	if docsCache.ok && docsCache.root == root && docsCache.sig == sig {
+	if docsCache.ok && docsCache.root == src.rootLabel() && docsCache.sig == sig {
 		idx := docsCache.idx
 		docsMu.Unlock()
 		return idx
 	}
 	docsMu.Unlock()
-	idx := buildDocsIndex(root)
+	idx := buildDocsIndex(src)
 	docsMu.Lock()
-	docsCache.root, docsCache.sig, docsCache.idx, docsCache.ok = root, sig, idx, true
+	docsCache.root, docsCache.sig, docsCache.idx, docsCache.ok = src.rootLabel(), sig, idx, true
 	docsMu.Unlock()
 	return idx
 }
@@ -528,89 +586,44 @@ func flatNames(tree []any) []string {
 }
 
 func docsArticle(name string, cfg Config) (map[string]any, error) {
-	root := discoverDocsRoot(cfg)
-	if root == "" {
-		return nil, fmt.Errorf("документация не найдена")
-	}
+	src := currentDocsSource(cfg)
 	name = regexp.MustCompile(`\.md$`).ReplaceAllString(strings.TrimSpace(name), "")
 	if ok, _ := regexp.MatchString(`^[A-Za-z0-9_\-]+$`, name); !ok {
 		return nil, fmt.Errorf("некорректное имя статьи")
 	}
-	d := docsDir(root)
-	path := filepath.Join(d, name+".md")
-	b, err := os.ReadFile(path)
+	b, err := src.readDoc(name + ".md")
 	if err != nil {
 		return nil, os.ErrNotExist
 	}
 	text := string(b)
-	meta := articleMeta(d, name)
+	meta := articleMeta(src, name)
 	idx := docsIndex(cfg)
 	tree, _ := idx["tree"].([]any)
 	names := flatNames(tree)
-	found := false
-	for _, n := range names {
-		if n == name {
-			found = true
-			break
-		}
-	}
-	if !found {
-		names = append(names, name)
-	}
-	pos := -1
+	prevName, nextName := "", ""
 	for i, n := range names {
 		if n == name {
-			pos = i
-			break
-		}
-	}
-	var prevName, nextName string
-	if pos > 0 {
-		prevName = names[pos-1]
-	}
-	if pos >= 0 && pos+1 < len(names) {
-		nextName = names[pos+1]
-	}
-	titles := map[string]string{}
-	if arts, ok := idx["articles"].([]map[string]any); ok {
-		for _, a := range arts {
-			titles[fmt.Sprint(a["name"])] = fmt.Sprint(a["title"])
-		}
-	} else if arts2, ok := idx["articles"].([]any); ok {
-		for _, a := range arts2 {
-			if m, ok := a.(map[string]any); ok {
-				titles[fmt.Sprint(m["name"])] = fmt.Sprint(m["title"])
+			if i > 0 {
+				prevName = names[i-1]
 			}
+			if i+1 < len(names) {
+				nextName = names[i+1]
+			}
+			break
 		}
 	}
 	nav := func(n string) any {
 		if n == "" {
 			return nil
 		}
-		t := titles[n]
-		if t == "" {
-			t = n
-		}
-		return map[string]any{"name": n, "title": t}
-	}
-	group := []string{"Прочее"}
-	if arts2, ok := idx["articles"].([]any); ok {
-		for _, a := range arts2 {
-			if m, ok := a.(map[string]any); ok && fmt.Sprint(m["name"]) == name {
-				if g, ok := m["group"].([]string); ok {
-					group = g
-				} else if g2, ok := m["group"].([]any); ok {
-					group = group
-					group = []string{}
-					for _, x := range g2 {
-						group = append(group, fmt.Sprint(x))
-					}
-				}
-				break
-			}
-		}
+		m := articleMeta(src, n)
+		return map[string]any{"name": m["name"], "title": m["title"]}
 	}
 	status, _ := meta["status"].(string)
+	group := []any{}
+	if g, ok := meta["group"].([]any); ok {
+		group = g
+	}
 	banner := statusBanners[status]
 	return map[string]any{
 		"name":         name,
@@ -621,7 +634,7 @@ func docsArticle(name string, cfg Config) (map[string]any, error) {
 		"words":        meta["words"],
 		"minutes":      meta["minutes"],
 		"group":        group,
-		"path":         path,
+		"path":         filepath.ToSlash(filepath.Join(src.docsDir(), name+".md")),
 		"markdown":     text,
 		"prev":         nav(prevName),
 		"next":         nav(nextName),
@@ -646,11 +659,7 @@ func docsSearch(query string, cfg Config, limit int) map[string]any {
 	if utf8.RuneCountInString(q) < 2 {
 		return map[string]any{"items": []any{}, "total": 0, "query": q}
 	}
-	root := discoverDocsRoot(cfg)
-	if root == "" {
-		return map[string]any{"items": []any{}, "total": 0, "query": q}
-	}
-	d := docsDir(root)
+	src := currentDocsSource(cfg)
 	idx := docsIndex(cfg)
 	ql := strings.ToLower(q)
 	rx := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(q))
@@ -662,7 +671,7 @@ func docsSearch(query string, cfg Config, limit int) map[string]any {
 			continue
 		}
 		name := fmt.Sprint(meta["name"])
-		b, err := os.ReadFile(filepath.Join(d, name+".md"))
+		b, err := src.readDoc(name + ".md")
 		if err != nil {
 			continue
 		}
@@ -724,32 +733,57 @@ func docsSearch(query string, cfg Config, limit int) map[string]any {
 }
 
 func docsAssetPath(rel string, cfg Config, kind string) (string, error) {
-	root := discoverDocsRoot(cfg)
-	if root == "" {
-		return "", os.ErrNotExist
-	}
+	src := currentDocsSource(cfg)
 	rel = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/")
 	if rel == "" {
 		return "", os.ErrNotExist
 	}
 	clean := rel
-	var base string
 	if kind == "download" {
-		base = filepath.Join(root, "materials", "articles")
 		clean = regexp.MustCompile(`^(docs/)?download/`).ReplaceAllString(clean, "")
-	} else {
-		base = docsDir(root)
-		clean = strings.TrimPrefix(clean, "docs/")
+		candidates := []string{
+			filepath.ToSlash(filepath.Join("es-doc-assets/materials/articles", filepath.FromSlash(clean))),
+		}
+		for _, c := range candidates {
+			if src.embedded {
+				if _, err := fs.ReadFile(embeddedDocs, c); err == nil {
+					return "embed:" + c, nil
+				}
+			} else {
+				p := filepath.Clean(filepath.Join(src.root, "materials", "articles", filepath.FromSlash(clean)))
+				baseClean := filepath.Clean(filepath.Join(src.root, "materials", "articles"))
+				if (p == baseClean || strings.HasPrefix(p, baseClean+string(os.PathSeparator))) && fileExists(p) {
+					return p, nil
+				}
+			}
+		}
+		return "", os.ErrNotExist
 	}
+
+	// image/doc asset
+	clean = strings.TrimPrefix(clean, "docs/")
+	candidates := []string{}
+	if src.embedded {
+		candidates = append(candidates,
+			filepath.ToSlash(filepath.Join(src.docsDir(), filepath.FromSlash(clean))),
+			filepath.ToSlash(filepath.Join("es-doc-assets/docs/img", filepath.Base(clean))),
+		)
+		for _, c := range candidates {
+			if _, err := fs.ReadFile(embeddedDocs, c); err == nil {
+				return "embed:" + c, nil
+			}
+		}
+		return "", os.ErrNotExist
+	}
+	base := src.docsDir()
 	p := filepath.Clean(filepath.Join(base, filepath.FromSlash(clean)))
 	baseClean := filepath.Clean(base)
-	if p != baseClean && !strings.HasPrefix(p, baseClean+string(os.PathSeparator)) {
-		return "", fmt.Errorf("путь вне документации")
+	if p == baseClean || strings.HasPrefix(p, baseClean+string(os.PathSeparator)) {
+		if fileExists(p) {
+			return p, nil
+		}
 	}
-	if fileExists(p) {
-		return p, nil
-	}
-	alt := filepath.Clean(filepath.Join(docsDir(root), "img", filepath.Base(clean)))
+	alt := filepath.Clean(filepath.Join(src.docsDir(), "img", filepath.Base(clean)))
 	if fileExists(alt) {
 		return alt, nil
 	}
